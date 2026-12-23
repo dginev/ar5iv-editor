@@ -43,9 +43,6 @@ VALIDATOR_PATH="${VALIDATOR_PATH:-$REPO_ROOT/validator}"
 MATHML_SCHEMA_PATH="${MATHML_SCHEMA_PATH:-$REPO_ROOT/mathml-schema}"
 IMAGE="${IMAGE:-ghcr.io/$(git -C "$REPO_ROOT" config --get remote.origin.url \
     | sed -E 's|.*[:/]([^/]+/[^/.]+)(\.git)?$|\1|')/ar5iv-editor:latest}"
-# Companion image: the vnu (Nu validator) web service that backs
-# `/api/validate`. Lives in the same ghcr namespace, same tag.
-VALIDATOR_IMAGE="${VALIDATOR_IMAGE:-${IMAGE/ar5iv-editor:/ar5iv-validator:}}"
 PUSH=0
 
 for arg in "$@"; do
@@ -268,26 +265,6 @@ PATH="$schema_doc_path" "$generator" \
 # before the docker build context-walk picks them up.
 rm -rf "$schema_docs_root"/*-work
 
-# === vnu.jar (validation service) ====================================
-# Pure Java, platform-independent — built on the host from the
-# validator submodule, same rationale as the frontend bundle and the
-# schema docs above. `checker.py dldeps` only fetches missing jars, so
-# warm runs are a quick existence scan; the ant build underneath is
-# incremental. The submodule worktree keeps `dependencies/` and
-# `build/` between runs, so only the first build pays the full cost.
-echo "==> [local prep] building vnu.jar (validation service)"
-if ! command -v java >/dev/null 2>&1; then
-    echo "error: 'java' (JDK 11+) is required on PATH to build vnu.jar" >&2
-    exit 1
-fi
-(
-    cd "$VALIDATOR_PATH"
-    python3 ./checker.py dldeps > /dev/null
-    python3 ./checker.py build > /dev/null
-)
-mkdir -p "$CTX/vnu"
-cp "$VALIDATOR_PATH/build/dist/vnu.jar" "$CTX/vnu/vnu.jar"
-
 # Capture the latexml-oxide commit identity so the binary can render
 # a "powered by latexml-oxide @<sha>" link in the preview header.
 # Pinned to the tip of `main` rather than the local checkout's HEAD
@@ -339,29 +316,15 @@ docker build \
     "${EXTRA[@]}" \
     "$CTX"
 
-echo
-echo "==> building $VALIDATOR_IMAGE"
-docker build \
-    -f "$REPO_ROOT/deploy/validator.Dockerfile" \
-    -t "$VALIDATOR_IMAGE" \
-    "${EXTRA[@]}" \
-    "$CTX"
-
 if [[ "$PUSH" -eq 1 ]]; then
     echo
     echo "==> pushing $IMAGE"
     docker push "$IMAGE"
     echo
-    echo "==> pushing $VALIDATOR_IMAGE"
-    docker push "$VALIDATOR_IMAGE"
-    echo
     echo "    pull on the server with:"
     echo "    docker pull $IMAGE"
-    echo "    docker pull $VALIDATOR_IMAGE"
 fi
 
 echo
 echo "image:  $IMAGE"
 echo "  size: $(docker image inspect "$IMAGE" --format='{{.Size}}' | numfmt --to=iec)"
-echo "image:  $VALIDATOR_IMAGE"
-echo "  size: $(docker image inspect "$VALIDATOR_IMAGE" --format='{{.Size}}' | numfmt --to=iec)"

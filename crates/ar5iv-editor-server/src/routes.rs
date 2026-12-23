@@ -1,12 +1,10 @@
 use askama::Template;
 use axum::{
     Json,
-    body::Bytes,
-    extract::{Query, State},
+    extract::State,
     http::{HeaderMap, StatusCode, header},
     response::{Html, IntoResponse, Redirect, Response},
 };
-use serde::Deserialize;
 
 use ar5iv_editor_protocol::{LatexmlOxideVersion, SchemaSourceVersion, VersionInfo};
 
@@ -28,22 +26,10 @@ const LATEXML_OXIDE_DATE: &str = env!("LATEXML_OXIDE_DATE");
 /// `AR5IV_EDITOR_LATEXML_OXIDE_URL` if you fork the engine.
 const LATEXML_OXIDE_REPO_DEFAULT: &str = "https://github.com/dginev/latexml-oxide";
 /// Captured at build time from `build.rs`. Short SHA of the
-/// `validator` submodule pin (schema source + vnu service build).
+/// `validator` submodule pin (schema source).
 const VALIDATOR_SHA: &str = env!("VALIDATOR_SHA");
 const VALIDATOR_REPO_DEFAULT: &str = "https://github.com/dginev/validator";
 
-/// Default schema preset forwarded to the validation service: the
-/// LaTeXML scholarly profile. Mirrors the preset line registered in
-/// the validator submodule's `resources/presets.txt` — the vnu
-/// servlet only honors schema URLs from its allowlist, and preset
-/// membership is what puts these on it.
-const VALIDATE_SCHEMA_DEFAULT: &str = "http://s.validator.nu/html5-scholarly.rnc \
-     http://s.validator.nu/html5/assertions.sch http://c.validator.nu/all/";
-/// LaTeXML's XML document schema (the engine's native serialization),
-/// vendored into the validator as a flattened single-file grammar.
-const VALIDATE_SCHEMA_LATEXML: &str = "http://s.validator.nu/latexml.rnc";
-/// MathML 4 Core, vendored from w3c/mathml-schema.
-const VALIDATE_SCHEMA_MATHML: &str = "http://s.validator.nu/mathml4-core.rnc";
 
 /// `GET /` — the editor is the app's home; bounce to it.
 pub async fn root_redirect() -> Redirect {
@@ -220,11 +206,10 @@ pub async fn schemas() -> Result<Response, AppError> {
     Ok(render_html(StatusCode::OK, SchemasTemplate.render()?))
 }
 
-/// `GET /validate` — the validation showcase page: paste or pick a
-/// document, choose its format, see the Nu validator's report. A thin
-/// themed client over `POST /api/validate`.
+/// `GET /validate` — a static notice that the hosted validator is off.
+/// Kept (rather than a 404) so existing links explain themselves.
 pub async fn validate_page() -> Result<Response, AppError> {
-    Ok(render_html(StatusCode::OK, ValidateTemplate.render()?))
+    Ok(render_html(StatusCode::GONE, ValidateTemplate.render()?))
 }
 
 /// `GET /api/version` — returns build-time info about the
@@ -254,179 +239,24 @@ pub async fn version() -> Json<VersionInfo> {
     })
 }
 
-/// Query parameters accepted by `POST /api/validate`, forwarded to
-/// the vnu service. All optional; defaults target the scholarly
-/// profile with a JSON report.
-#[derive(Debug, Deserialize)]
-pub struct ValidateParams {
-    /// Output format: `json` (default), `gnu`, `xml`, `text`.
-    pub out:    Option<String>,
-    /// Space-separated schema URLs. Must be on the vnu allowlist
-    /// (i.e. appear in the presets the service was built with).
-    pub schema: Option<String>,
-    /// Parser override (e.g. `xml`); omitted = auto by content-type.
-    pub parser: Option<String>,
-}
-
-/// The three document formats `/api/validate` accepts, keyed by the
-/// request's `Content-Type`. Each maps to a schema preset baked into
-/// the vnu service plus the parser the proxy requests from it (`None`
-/// = vnu's textarea default, the HTML5 parser).
+/// `/api/validate` — switched off; always 410, whatever the request.
 ///
-/// `Content-Type` absent → HTML5. The generic XML types are accepted
-/// as aliases for the LaTeXML document schema — it's the only
-/// general-purpose XML vocabulary this service validates.
-fn schema_for_mime(content_type: &str) -> Option<(&'static str, Option<&'static str>)> {
-    let essence = content_type
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    match essence.as_str() {
-        "" | "text/html" => Some((VALIDATE_SCHEMA_DEFAULT, None)),
-        "application/latexml+xml" | "application/xml" | "text/xml" => {
-            Some((VALIDATE_SCHEMA_LATEXML, Some("xml")))
-        },
-        "application/mathml+xml" => Some((VALIDATE_SCHEMA_MATHML, Some("xml"))),
-        _ => None,
-    }
-}
-
-/// `POST /api/validate` — proxy to the vnu (Nu validator) service.
-///
-/// The request body is the document to validate; its `Content-Type`
-/// selects the schema (see [`schema_for_mime`]): `text/html` → the
-/// scholarly HTML5 profile (also the default when no type is given),
-/// `application/latexml+xml` (or generic XML types) → the LaTeXML
-/// document schema, `application/mathml+xml` → MathML 4 Core. Other
-/// types are a 415. An explicit `?schema=` overrides the mapping.
-/// The vnu report is passed through verbatim — `?out=json` (the
-/// default) yields the `{"messages": [...]}` shape that
-/// `corpus-validate.py` and the editor consume.
-///
-/// The vnu servlet is a separate single-purpose JVM container; we
-/// proxy rather than expose it so the schema mapping, body-size cap,
-/// rate limiting, and the Anubis bypass policy all live in one place.
-/// `AR5IV_EDITOR_VALIDATOR_URL` unset (e.g. a dev run without the
-/// compose stack) degrades to 503 rather than a connection error.
-pub async fn validate(
-    headers: HeaderMap,
-    Query(params): Query<ValidateParams>,
-    body: Bytes,
-) -> Result<Response, AppError> {
-    let Some(base) = std::env::var("AR5IV_EDITOR_VALIDATOR_URL")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-    else {
-        return Err(AppError::Unavailable(
-            "validation service not configured".to_string(),
-        ));
-    };
-    if body.is_empty() {
-        return Err(AppError::BadRequest(
-            "empty body; POST the document to validate".to_string(),
-        ));
-    }
-
-    // One pooled client for the life of the process. The 60 s ceiling
-    // is generous on purpose: book-sized HTML on the shared 1-vCPU box
-    // can take a while, and the JVM handles its own request queueing.
-    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
-        reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(60))
-            // The vnu servlet 400s requests without a User-Agent.
-            .user_agent(concat!("ar5iv-editor/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .expect("reqwest client builds")
-    });
-
-    let request_type = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_string();
-    let Some((mapped_schema, mapped_parser)) = schema_for_mime(&request_type) else {
-        return Ok((
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            Json(serde_json::json!({
-                "error": format!("unsupported Content-Type {request_type:?}"),
-                "supported": ["text/html", "application/latexml+xml", "application/mathml+xml"],
-            })),
-        )
-            .into_response());
-    };
-    // Schemas are RELAX NG over text; reject undecodable input rather
-    // than validating a lossy transcription.
-    let Ok(document) = String::from_utf8(body.to_vec()) else {
-        return Err(AppError::BadRequest(
-            "document must be UTF-8 encoded".to_string(),
-        ));
-    };
-    let out = params.out.unwrap_or_else(|| "json".to_string());
-    let schema = params
-        .schema
-        .unwrap_or_else(|| mapped_schema.to_string());
-    let parser = params
-        .parser
-        .or_else(|| mapped_parser.map(str::to_string));
-
-    // Multipart `content` field rather than a raw POST body: vnu
-    // buffers a form upload completely before parsing, whereas with a
-    // raw body its SAX pipeline aborts the connection at the first
-    // fatal error — racing our body write and surfacing as a spurious
-    // connection error for documents that fail early (e.g. an HTML
-    // document handed to the XML parser). Hand-assembled rather than
-    // reqwest's multipart builder: reqwest streams multipart chunked,
-    // and vnu's form reader only consumes sized bodies (the document
-    // arrives empty under chunked transfer).
-    let mut boundary = String::from("ar5iv-validate-boundary");
-    while document.contains(&boundary) {
-        boundary.push('x');
-    }
-    // Field order is significant: the servlet processes the multipart
-    // stream sequentially and starts parsing the document the moment
-    // the `content` field arrives — parameters after it are ignored.
-    // (Same reason the validator.nu form puts every control before
-    // the textarea.)
-    let mut fields: Vec<(&str, &str)> = vec![("out", &out), ("schema", &schema)];
-    if let Some(parser) = parser.as_deref() {
-        fields.push(("parser", parser));
-    }
-    fields.push(("content", &document));
-    let mut form_body = String::new();
-    for (name, value) in fields {
-        form_body.push_str(&format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
-        ));
-    }
-    form_body.push_str(&format!("--{boundary}--\r\n"));
-
-    let upstream = CLIENT
-        .post(format!("{}/", base.trim_end_matches('/')))
-        .header(
-            header::CONTENT_TYPE,
-            format!("multipart/form-data; boundary={boundary}"),
-        )
-        .body(form_body)
-        .send()
-        .await
-        .map_err(|e| AppError::Unavailable(format!("validation service: {e}")))?;
-
-    let status = StatusCode::from_u16(upstream.status().as_u16())
-        .unwrap_or(StatusCode::BAD_GATEWAY);
-    let resp_type = upstream
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/json")
-        .to_string();
-    let bytes = upstream
-        .bytes()
-        .await
-        .map_err(|e| AppError::Unavailable(format!("validation service: {e}")))?;
-
-    Ok((status, [(header::CONTENT_TYPE, resp_type)], bytes).into_response())
+/// This used to proxy to a vnu (Nu Html Checker) service and forwarded
+/// `?schema=` to it. vnu before 26.12.22 compiles request-supplied
+/// Schematron with an XSLT engine that can call into Java, i.e. remote
+/// code execution (GHSA-h42g-x9f9-rgvr). The proxy is gone from the
+/// binary on purpose: no setting turns it back on. Restoring it needs
+/// the fork rebased onto a fixed vnu, and a fixed schema choice per
+/// `Content-Type` with no caller-supplied schema or form fields.
+pub async fn validate_disabled() -> Response {
+    (
+        StatusCode::GONE,
+        Json(serde_json::json!({
+            "code": "validation_disabled",
+            "message": "the hosted validation service has been switched off",
+        })),
+    )
+        .into_response()
 }
 
 fn render_html(status: StatusCode, body: String) -> Response {

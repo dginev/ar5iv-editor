@@ -73,11 +73,8 @@ sha2 = "0.10"
 regex = "1"
 tempfile = "3"
 
-# `/api/validate` proxy to the vnu validation service (internal http;
-# rustls kept so an external https validator URL also works).
-reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }
-
 [dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }
 tokio-tungstenite = "0.24"
 tempfile = "3"
 filetime = "0.2"

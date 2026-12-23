@@ -56,7 +56,7 @@ WORKDIR /build
 # preview header can render a "powered by latexml-oxide @<sha>" link.
 ARG LATEXML_OXIDE_SHA=unknown
 ARG LATEXML_OXIDE_DATE=unknown
-# Pin of the `validator` submodule (schema source + vnu service);
+# Pin of the `validator` submodule (schema source);
 # surfaced through `/api/version` alongside the latexml-oxide SHA.
 ARG VALIDATOR_SHA=unknown
 # Optional cargo job cap for memory/thermal-constrained build hosts.

@@ -17,8 +17,7 @@ use serde::{Deserialize, Serialize};
 pub struct VersionInfo {
     pub latexml_oxide: LatexmlOxideVersion,
     /// Pin of the `validator` submodule (the Nu validator fork that
-    /// supplies the scholarly schema and the vnu validation service)
-    /// this build shipped with.
+    /// supplies the scholarly schema), surfaced for provenance.
     pub validator: SchemaSourceVersion,
 }
 

@@ -13,13 +13,12 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       // Page entries, each emitted as `<name>.js` into the served dist:
-      // `main.js` for the editor (/editor), `upload.js` for the archive-drop
-      // page (/upload), and `validate.js` for the validation page
-      // (/validate). The backend templates link `/static/<name>.js`.
+      // `main.js` for the editor (/editor) and `upload.js` for the
+      // archive-drop page (/upload). The backend templates link
+      // `/static/<name>.js`.
       input: {
         main: "src/main.ts",
         upload: "src/upload.ts",
-        validate: "src/validate.ts",
       },
       output: {
         entryFileNames: "[name].js",

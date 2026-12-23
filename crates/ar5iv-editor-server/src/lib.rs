@@ -20,7 +20,7 @@ use std::sync::Arc;
 use axum::{
     Router,
     extract::DefaultBodyLimit,
-    routing::{any, get, post},
+    routing::{any, get},
 };
 use tower_http::trace::TraceLayer;
 
@@ -67,24 +67,7 @@ pub fn router(state: AppState) -> Router {
         .route("/convert", any(ws::ws_handler))
         .merge(files::router())
         .route("/api/version", get(routes::version))
-        // Validation accepts whole rendered documents; book-sized
-        // LaTeXML HTML runs well past axum's 2 MB default. The
-        // route-level limit overrides the global upload-sized layer
-        // below (innermost DefaultBodyLimit wins), keeping the public
-        // validation surface tighter than the session-quota bound.
-        // Layer order (outer to inner): gzip request decompression
-        // first, then the 35 MB cap — so the cap governs the
-        // *decompressed* document and a compressed bomb can't sneak
-        // past it. Clients may send `Content-Encoding: gzip` to save
-        // bandwidth on book-sized uploads.
-        .route(
-            "/api/validate",
-            post(routes::validate)
-                // Turbofish: chaining a second `.layer` leaves the
-                // intermediate `NewError` parameter unconstrained.
-                .layer::<_, std::convert::Infallible>(DefaultBodyLimit::max(35 * 1024 * 1024))
-                .layer(tower_http::decompression::RequestDecompressionLayer::new()),
-        )
+        .route("/api/validate", any(routes::validate_disabled))
         .layer(DefaultBodyLimit::max(body_limit))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
